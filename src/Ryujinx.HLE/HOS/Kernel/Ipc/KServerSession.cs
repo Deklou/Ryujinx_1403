@@ -5,6 +5,7 @@ using Ryujinx.HLE.HOS.Kernel.Process;
 using Ryujinx.HLE.HOS.Kernel.Threading;
 using Ryujinx.Horizon.Common;
 using System.Collections.Generic;
+using System.Diagnostics;
 
 namespace Ryujinx.HLE.HOS.Kernel.Ipc
 {
@@ -172,6 +173,24 @@ namespace Ryujinx.HLE.HOS.Kernel.Ipc
 
         private KSessionRequest _activeRequest;
 
+        internal bool TraceBsd { get; set; }
+
+        internal void TraceBsdServiceStart()
+        {
+            if (_activeRequest?.BsdTrace is BsdIpcTrace trace)
+            {
+                trace.ServiceStart = Stopwatch.GetTimestamp();
+            }
+        }
+
+        internal void TraceBsdServiceEnd()
+        {
+            if (_activeRequest?.BsdTrace is BsdIpcTrace trace)
+            {
+                trace.ServiceEnd = Stopwatch.GetTimestamp();
+            }
+        }
+
         public KServerSession(KernelContext context, KSession parent) : base(context)
         {
             _parent = parent;
@@ -232,6 +251,11 @@ namespace Ryujinx.HLE.HOS.Kernel.Ipc
                 KernelContext.CriticalSection.Leave();
 
                 return KernelResult.PortRemoteClosed;
+            }
+
+            if (request.BsdTrace is BsdIpcTrace trace)
+            {
+                trace.Receive = Stopwatch.GetTimestamp();
             }
 
             KThread clientThread = request.ClientThread;
@@ -599,6 +623,11 @@ namespace Ryujinx.HLE.HOS.Kernel.Ipc
             }
 
             KSessionRequest request = _activeRequest;
+
+            if (request.BsdTrace is BsdIpcTrace trace)
+            {
+                trace.Reply = Stopwatch.GetTimestamp();
+            }
 
             _activeRequest = null;
 
@@ -1196,6 +1225,11 @@ namespace Ryujinx.HLE.HOS.Kernel.Ipc
             else
             {
                 KernelContext.CriticalSection.Enter();
+
+                if (request.BsdTrace is BsdIpcTrace trace)
+                {
+                    trace.Wake = Stopwatch.GetTimestamp();
+                }
 
                 WakeAndSetResult(request.ClientThread, result);
 

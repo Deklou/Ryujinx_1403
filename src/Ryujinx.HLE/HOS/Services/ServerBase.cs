@@ -128,7 +128,20 @@ namespace Ryujinx.HLE.HOS.Services
                 }
             }
 
+            EnableBsdTrace(serverSessionHandle, obj);
             _wakeEvent.WritableEvent.Signal();
+        }
+
+        private void EnableBsdTrace(int handle, IpcService service)
+        {
+            if (KClientSession.BsdTraceEnabled && service is Sockets.Bsd.IClient)
+            {
+                KServerSession session = _selfProcess.HandleTable.GetObject<KServerSession>(handle);
+                if (session != null)
+                {
+                    session.TraceBsd = true;
+                }
+            }
         }
 
         private IpcService GetSessionObj(int serverSessionHandle)
@@ -369,7 +382,14 @@ namespace Ryujinx.HLE.HOS.Services
                     _requestDataReader,
                     _responseDataWriter);
 
-                GetSessionObj(serverSessionHandle).CallCmifMethod(context);
+                IpcService service = GetSessionObj(serverSessionHandle);
+                KServerSession traceSession = KClientSession.BsdTraceEnabled && service is Sockets.Bsd.IClient
+                    ? _selfProcess.HandleTable.GetObject<KServerSession>(serverSessionHandle)
+                    : null;
+
+                traceSession?.TraceBsdServiceStart();
+                service.CallCmifMethod(context);
+                traceSession?.TraceBsdServiceEnd();
 
                 response.RawData = _responseDataStream.ToArray();
             }
@@ -413,6 +433,7 @@ namespace Ryujinx.HLE.HOS.Services
                                 }
                             }
 
+                            EnableBsdTrace(dupServerSessionHandle, GetSessionObj(serverSessionHandle));
                             response.HandleDesc = IpcHandleDesc.MakeMove(dupClientSessionHandle);
 
                             FillHipcResponse(response, 0);

@@ -4,12 +4,13 @@ on:
   push:
     branches:
       - test/bsd-socket-cleanup
+      - test/bsd-ipc-latency
 
 permissions:
   contents: read
 
 concurrency:
-  group: bsd-test-windows
+  group: bsd-test-windows-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
