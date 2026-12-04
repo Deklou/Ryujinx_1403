@@ -6,7 +6,7 @@ using System.Numerics;
 
 namespace Ryujinx.HLE.HOS.Services.Sockets.Bsd
 {
-    class BsdContext
+    class BsdContext : IDisposable
     {
         private static readonly ConcurrentDictionary<ulong, BsdContext> _registry = new();
 
@@ -97,43 +97,42 @@ namespace Ryujinx.HLE.HOS.Services.Sockets.Bsd
 
         public int DuplicateFileDescriptor(int fd)
         {
-            IFileDescriptor oldFile = RetrieveFileDescriptor(fd);
-
-            if (oldFile != null)
+            lock (_lock)
             {
-                lock (_lock)
+                IFileDescriptor oldFile = RetrieveFileDescriptor(fd);
+
+                if (oldFile != null)
                 {
                     oldFile.Refcount++;
 
                     return RegisterFileDescriptor(oldFile);
                 }
-            }
 
-            return -1;
+                return -1;
+            }
         }
 
         public bool CloseFileDescriptor(int fd)
         {
-            IFileDescriptor file = RetrieveFileDescriptor(fd);
-
-            if (file != null)
+            lock (_lock)
             {
-                file.Refcount--;
+                IFileDescriptor file = RetrieveFileDescriptor(fd);
 
-                if (file.Refcount <= 0)
-                {
-                    file.Dispose();
-                }
-
-                lock (_lock)
+                if (file != null)
                 {
                     _fds[fd] = null;
+                    file.Refcount--;
+
+                    if (file.Refcount <= 0)
+                    {
+                        file.Dispose();
+                    }
+
+                    return true;
                 }
 
-                return true;
+                return false;
             }
-
-            return false;
         }
 
         public LinuxError ShutdownAllSockets(BsdSocketShutdownFlags how)
@@ -157,18 +156,34 @@ namespace Ryujinx.HLE.HOS.Services.Sockets.Bsd
             return LinuxError.SUCCESS;
         }
 
+        public void Dispose()
+        {
+            lock (_lock)
+            {
+                for (int fd = 0; fd < _fds.Count; fd++)
+                {
+                    CloseFileDescriptor(fd);
+                }
+
+                _fds.Clear();
+            }
+        }
+
+        // Called after the emulated processes and BSD service have stopped.
+        public static void DisposeAll()
+        {
+            foreach (ulong processId in _registry.Keys)
+            {
+                if (_registry.TryRemove(processId, out BsdContext context))
+                {
+                    context.Dispose();
+                }
+            }
+        }
+
         public static BsdContext GetOrRegister(ulong processId)
         {
-            BsdContext context = GetContext(processId);
-
-            if (context == null)
-            {
-                context = new BsdContext();
-
-                _registry.TryAdd(processId, context);
-            }
-
-            return context;
+            return _registry.GetOrAdd(processId, _ => new BsdContext());
         }
 
         public static BsdContext GetContext(ulong processId)
