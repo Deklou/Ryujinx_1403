@@ -1141,6 +1141,159 @@ namespace Ryujinx.HLE.HOS.Kernel.Process
             return KernelResult.InvalidState;
         }
 
+        // Called only by the diagnostic build's host pause action, never on a guest syscall.
+        public void DumpPausedGuestThreads()
+        {
+            if (!IsPaused)
+            {
+                return;
+            }
+
+            KThread[] threads;
+            if (!Monitor.TryEnter(_threadingLock, 100))
+            {
+                Logger.Warning?.Print(LogClass.Cpu, "[FreezeDump] Thread list unavailable.");
+                return;
+            }
+
+            try
+            {
+                threads = _threads.ToArray();
+            }
+            finally
+            {
+                Monitor.Exit(_threadingLock);
+            }
+
+            // SetActivity requests interrupts; it does not wait for all cores to deschedule.
+            var wait = System.Diagnostics.Stopwatch.StartNew();
+            while (wait.ElapsedMilliseconds < 250 && threads.Any(IsCurrentGuestThread))
+            {
+                Thread.Sleep(10);
+            }
+
+            Logger.Info?.Print(LogClass.Cpu, $"[FreezeDump] BEGIN {Name}, PID={Pid}, threads={threads.Length}, settleMs={wait.ElapsedMilliseconds}");
+
+            int captured = 0;
+            foreach (KThread thread in threads)
+            {
+                try
+                {
+                    if (TryDumpPausedGuestThread(thread))
+                    {
+                        captured++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warning?.Print(LogClass.Cpu, $"[FreezeDump] Thread {thread.ThreadUid}: {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+
+            Logger.Info?.Print(LogClass.Cpu, $"[FreezeDump] END captured={captured}/{threads.Length}");
+        }
+
+        private bool IsCurrentGuestThread(KThread thread)
+        {
+            for (int core = 0; core < KScheduler.CpuCoresCount; core++)
+            {
+                if (KernelContext.Schedulers[core].CurrentThread == thread)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryDumpPausedGuestThread(KThread thread)
+        {
+            string header = $"[FreezeDump] Thread {thread.ThreadUid} ({thread.HostThread?.Name}) flags={thread.SchedFlags} " +
+                $"core={thread.CurrentCore} priority={thread.DynamicPriority} pinned={thread.IsPinned} " +
+                $"waitSync={thread.WaitingSync} arbitration={thread.WaitingInArbitration} " +
+                $"mutexOwner={thread.MutexOwner?.ThreadUid} mutex=0x{thread.MutexAddress:x16} condvar=0x{thread.CondVarAddress:x16}";
+
+            // Do not sample a context still running or being destroyed. Use the same
+            // context lock as the scheduler; never wait for it or release another owner's lock.
+            if (!IsPaused || thread.TerminationRequested || !thread.IsSchedulable ||
+                thread.HostThread?.IsAlive != true ||
+                (thread.SchedFlags & ThreadSchedState.ProcessPauseFlag) == 0 ||
+                IsCurrentGuestThread(thread) || !thread.ThreadContext.Lock())
+            {
+                Logger.Info?.Print(LogClass.Cpu, header + " [registers unavailable]");
+                return false;
+            }
+
+            ulong pc;
+            ulong[] registers = new ulong[32];
+            bool isAarch32;
+            try
+            {
+                if (thread.TerminationRequested || IsCurrentGuestThread(thread) || !thread.Context.Running)
+                {
+                    Logger.Info?.Print(LogClass.Cpu, header + " [context not stable]");
+                    return false;
+                }
+
+                pc = thread.Context.Pc;
+                isAarch32 = thread.Context.IsAarch32;
+                for (int i = 0; i < registers.Length; i++)
+                {
+                    registers[i] = thread.Context.GetX(i);
+                }
+            }
+            finally
+            {
+                thread.ThreadContext.Unlock();
+            }
+
+            var dump = new System.Text.StringBuilder(header);
+            dump.AppendLine();
+            dump.AppendLine($"  PC (last saved): {DescribeDumpAddress(pc)}");
+            for (int i = 0; i < (isAarch32 ? 16 : 32); i++)
+            {
+                dump.AppendLine($"  X{i:D2}=0x{registers[i]:x16}");
+            }
+
+            if (!isAarch32)
+            {
+                dump.AppendLine($"  LR: {DescribeDumpAddress(registers[30])}");
+                ulong sp = registers[31];
+                ulong fp = registers[29];
+
+                // Corrupt frame chains must not turn a diagnostic into another hang.
+                for (int depth = 0; depth < 64; depth++)
+                {
+                    if (fp == 0 || (fp & 7) != 0 || fp < sp || fp - sp > 8 * 1024 * 1024 ||
+                        fp > ulong.MaxValue - 15 || !CpuMemory.IsMapped(fp) || !CpuMemory.IsMapped(fp + 15))
+                    {
+                        break;
+                    }
+
+                    ulong next = CpuMemory.Read<ulong>(fp);
+                    ulong lr = CpuMemory.Read<ulong>(fp + 8);
+                    dump.AppendLine($"  Frame {depth:D2} FP=0x{fp:x16} LR={DescribeDumpAddress(lr)}");
+
+                    if (next <= fp)
+                    {
+                        break;
+                    }
+
+                    fp = next;
+                }
+            }
+
+            Logger.Info?.Print(LogClass.Cpu, dump.ToString());
+            return true;
+        }
+
+        private string DescribeDumpAddress(ulong address)
+        {
+            KMemoryInfo region = MemoryManager.QueryMemory(address);
+            return $"0x{address:x16} region=0x{region.Address:x16}+0x{address - region.Address:x} " +
+                $"size=0x{region.Size:x} {region.State} {region.Permission}";
+        }
+
         public void PinThread(KThread thread)
         {
             if (!thread.TerminationRequested)
