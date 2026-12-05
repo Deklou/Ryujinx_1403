@@ -468,6 +468,22 @@ namespace Ryujinx.HLE.HOS
                 {
                     Device.AudioDeviceDriver.GetPauseEvent().Reset();
                     TickSource.Suspend();
+
+                    foreach (KProcess process in KernelContext.Processes.Values)
+                    {
+                        if (process.IsApplication && process.IsPaused)
+                        {
+                            try
+                            {
+                                process.DumpPausedGuestThreads();
+                            }
+                            catch (Exception ex)
+                            {
+                                Ryujinx.Common.Logging.Logger.Warning?.Print(
+                                    Ryujinx.Common.Logging.LogClass.Cpu, $"[FreezeDump] Capture failed: {ex.Message}");
+                            }
+                        }
+                    }
                 }
                 else if (!pause && IsPaused)
                 {
