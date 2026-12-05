@@ -1,0 +1,41 @@
+name: Build Ryujinx freeze diagnostic
+
+on:
+  push:
+    branches:
+      - test/guest-freeze-dump
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freeze-dump-windows
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      POWERSHELL_TELEMETRY_OPTOUT: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Test BSD cleanup
+        run: dotnet test src/Ryujinx.Tests/Ryujinx.Tests.csproj -c Release --filter FullyQualifiedName~BsdContextTests
+
+      - name: Publish Windows x64
+        run: dotnet publish src/Ryujinx/Ryujinx.csproj -c Release -r win-x64 --self-contained true -o publish -p:Version=1.1.1403-freeze-dump -p:ExtraDefineConstants=DISABLE_UPDATER -p:DebugType=embedded
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ryujinx-1.1.1403-freeze-dump-win-x64
+          path: publish/
+          if-no-files-found: error
