@@ -1209,7 +1209,7 @@ namespace Ryujinx.HLE.HOS.Kernel.Process
         private bool TryDumpPausedGuestThread(KThread thread)
         {
             string header = $"[FreezeDump] Thread {thread.ThreadUid} ({thread.HostThread?.Name}) flags={thread.SchedFlags} " +
-                $"core={thread.CurrentCore} priority={thread.DynamicPriority} pinned={thread.IsPinned} " +
+                $"core={thread.CurrentCore} executing={IsCurrentGuestThread(thread)} priority={thread.DynamicPriority} pinned={thread.IsPinned} " +
                 $"waitSync={thread.WaitingSync} arbitration={thread.WaitingInArbitration} " +
                 $"mutexOwner={thread.MutexOwner?.ThreadUid} mutex=0x{thread.MutexAddress:x16} condvar=0x{thread.CondVarAddress:x16}";
 
@@ -1237,7 +1237,7 @@ namespace Ryujinx.HLE.HOS.Kernel.Process
 
                 pc = thread.Context.Pc;
                 isAarch32 = thread.Context.IsAarch32;
-                for (int i = 0; i < registers.Length; i++)
+                for (int i = 0; i < (isAarch32 ? 16 : registers.Length); i++)
                 {
                     registers[i] = thread.Context.GetX(i);
                 }
@@ -1249,11 +1249,16 @@ namespace Ryujinx.HLE.HOS.Kernel.Process
 
             var dump = new System.Text.StringBuilder(header);
             dump.AppendLine();
-            dump.AppendLine($"  PC (last saved): {DescribeDumpAddress(pc)}");
+            dump.AppendLine($"  PC (last saved): 0x{pc:x16}");
             for (int i = 0; i < (isAarch32 ? 16 : 32); i++)
             {
                 dump.AppendLine($"  X{i:D2}=0x{registers[i]:x16}");
             }
+
+            Logger.Info?.Print(LogClass.Cpu, dump.ToString());
+            dump.Clear();
+            dump.AppendLine($"[FreezeDump] Thread {thread.ThreadUid} address map and frames");
+            dump.AppendLine($"  PC: {DescribeDumpAddress(pc)}");
 
             if (!isAarch32)
             {
@@ -1266,6 +1271,14 @@ namespace Ryujinx.HLE.HOS.Kernel.Process
                 {
                     if (fp == 0 || (fp & 7) != 0 || fp < sp || fp - sp > 8 * 1024 * 1024 ||
                         fp > ulong.MaxValue - 15 || !CpuMemory.IsMapped(fp) || !CpuMemory.IsMapped(fp + 15))
+                    {
+                        break;
+                    }
+
+                    KMemoryInfo frameRegion = MemoryManager.QueryMemory(fp);
+                    if (!frameRegion.Permission.HasFlag(KMemoryPermission.Read) ||
+                        fp < frameRegion.Address || fp - frameRegion.Address >= frameRegion.Size ||
+                        frameRegion.Size - (fp - frameRegion.Address) < 16)
                     {
                         break;
                     }
@@ -1290,6 +1303,11 @@ namespace Ryujinx.HLE.HOS.Kernel.Process
         private string DescribeDumpAddress(ulong address)
         {
             KMemoryInfo region = MemoryManager.QueryMemory(address);
+            if (address < region.Address || address - region.Address >= region.Size)
+            {
+                return $"0x{address:x16} [outside address space]";
+            }
+
             return $"0x{address:x16} region=0x{region.Address:x16}+0x{address - region.Address:x} " +
                 $"size=0x{region.Size:x} {region.State} {region.Permission}";
         }
