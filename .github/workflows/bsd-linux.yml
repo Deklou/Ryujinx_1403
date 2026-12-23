@@ -1,0 +1,97 @@
+name: Ryujinx 1.1.1403 BSD Linux x64
+
+on:
+  push:
+    branches: [test/bsd-linux-x64, base/1.1.1403]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bsd-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      PACKAGE: Ryujinx-1.1.1403-bsd-test-linux-x64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.428
+
+      - name: Tester la fermeture des sockets BSD
+        run: |
+          dotnet test src/Ryujinx.Tests/Ryujinx.Tests.csproj -c Release \
+            --filter FullyQualifiedName~BsdContextTests \
+            --logger "trx;LogFileName=bsd.trx" --results-directory "$RUNNER_TEMP/bsd"
+          grep -Eq 'passed="([2-9]|[1-9][0-9]+)"' "$RUNNER_TEMP/bsd/bsd.trx"
+
+      - name: Compiler Ryujinx avec le runtime .NET
+        run: |
+          dotnet publish src/Ryujinx/Ryujinx.csproj -c Release -r linux-x64 --self-contained true \
+            -p:Version=1.1.1403-bsd-test -p:SourceRevisionId="$GITHUB_SHA" \
+            -p:ExtraDefineConstants=DISABLE_UPDATER -p:DebugType=embedded -o "$PACKAGE"
+          chmod +x "$PACKAGE/Ryujinx" "$PACKAGE/Ryujinx.sh"
+          mkdir "$PACKAGE/portable"
+          tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+          sha256sum "$PACKAGE.tar.gz" | tee "$PACKAGE.tar.gz.sha256"
+
+      - name: Préparer l'écran virtuel
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils fonts-dejavu-core
+
+      - name: Vérifier le lancement et la configuration de l'archive
+        shell: xvfb-run -a bash -eo pipefail {0}
+        run: |
+          cd "$RUNNER_TEMP"
+          tar -xzf "$GITHUB_WORKSPACE/$PACKAGE.tar.gz"
+          cd "$PACKAGE"
+          test -x Ryujinx
+          test -x Ryujinx.sh
+          test -d portable
+          test -f libSDL2.so
+          ldd ./Ryujinx ./libSDL2.so ./libSkiaSharp.so | tee dependencies.log
+          if grep -Fq 'not found' dependencies.log; then exit 1; fi
+
+          for attempt in 1 2; do
+            ./Ryujinx.sh > launch.log 2>&1 &
+            pid=$!
+            trap 'cat launch.log; kill "$pid" 2>/dev/null || true' EXIT
+            for i in {1..30}; do
+              kill -0 "$pid"
+              if xwininfo -root -tree | grep -F "Ryujinx 1.1.1403-bsd-test+$GITHUB_SHA"; then break; fi
+              sleep 1
+            done
+            sleep 3
+            kill -0 "$pid"
+            xwininfo -root -tree | grep -F "Ryujinx 1.1.1403-bsd-test+$GITHUB_SHA"
+            grep -F 'Launch Mode: Portable' launch.log
+            test -s portable/Config.json
+            kill "$pid"
+            wait "$pid" || true
+            trap - EXIT
+            if [ "$attempt" = 1 ]; then
+              jq '.audio_volume = 0.5' portable/Config.json > volume.json
+              mv volume.json portable/Config.json
+            else
+              grep -F 'AudioVolume set to: 0.5' launch.log
+            fi
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PACKAGE }}
+          path: |
+            ${{ env.PACKAGE }}.tar.gz
+            ${{ env.PACKAGE }}.tar.gz.sha256
+          compression-level: 0
+          if-no-files-found: error
